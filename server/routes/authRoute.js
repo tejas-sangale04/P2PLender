@@ -5,8 +5,36 @@ const UserModel = require("../models/Users");
 const jwt = require("jsonwebtoken");
 const jwutils = require("../utils/jwebtokenUtils");
 const {refreshCookieConfig} = require("../utils/cookieConfig")
-const nodemailer = require('nodemailer');
+const { BrevoClient } = require("@getbrevo/brevo")
 const authMiddleware = require("../middleware/authMiddleWare");
+
+const brevo = new BrevoClient({apiKey: process.env.BREVO_API_KEY})
+const brevoSender = {
+    name: process.env.BREVO_SENDER_NAME,
+    email: process.env.BREVO_SENDER_EMAIL
+};
+
+if(!process.env.BREVO_API_KEY){
+    console.warn('BREVO_API_KEY is not set. Brevo email delivery will fail.');
+}
+if (!process.env.BREVO_SENDER_EMAIL || process.env.BREVO_SENDER_EMAIL === 'no-reply@yourdomain.com') {
+    console.warn('BREVO_SENDER_EMAIL is not set or is using a placeholder. Please use a verified Brevo sender email.');
+}
+
+const sendBrevoOTPEmail = async (toEmail, subject, otp) => {
+    return await brevo.transactionalEmails.sendTransacEmail({
+        sender: brevoSender,
+        to: [{email: toEmail}],
+        subject,
+        htmlContent:`
+                <h2>Welcome to Peer-to-Peer (P2P) Lending Platform </h2>
+                <p>Your verification code is:</p>
+                <h1>${otp}</h1>
+                <p>This code will expire in 10 minutes.</p>
+                <p>If you did not request this code, please ignore this email.</p>
+                `
+    })
+}
 
 route.post("/register", async (req, res) => {
     try {
@@ -50,15 +78,7 @@ route.post("/login", async(req,res)=>{
  const generateOTP = () => {
      return Math.floor(100000 + Math.random() * 900000).toString();
  }
-
- let transporter = nodemailer.createTransport({
-     service:"gmail",
-     auth:{
-         user:process.env.EMAIL,
-         pass:process.env.EMAIL_PASSWORD
-     }
- })
-
+ 
 route.post("/sendOTP", async(req,res)=>{
      try{
          const {email} = req.body;
@@ -75,14 +95,7 @@ route.post("/sendOTP", async(req,res)=>{
 
          await user.save();
 
-         const mailoption = {
-             from:process.env.EMAIL,
-             to:email,
-             subject:"Welcome to P2P Lender Platform OTP for password reset.",
-             text:`Your OTP for password reset is: ${otp}`
-         }
-
-         await transporter.sendMail(mailoption);
+        const response = await sendBrevoOTPEmail(email, "Verify your email for password reset", otp); 
 
          res.status(200).json({
              message:"OTP has been sent to your email."
@@ -156,42 +169,29 @@ route.post("/sendOTP", async(req,res)=>{
 })
 
 //for the register part
-// 1. Modified sendOTP to allow sending OTP to NEW emails for registration
 route.post("/sendRegistrationOTP", async (req, res) => {
      try {
          const { email } = req.body;
         
-         // Check if user already exists
          const existingUser = await UserModel.findOne({ email });
          if (existingUser) {
              return res.status(400).json({ message: "Email is already registered" });
          }
 
-         let otp = generateOTP();
+         const otp = generateOTP();
          const otpExpiry = Date.now() + 5 * 60 * 1000; // 5 mins
 
-         // For simplicity, we send the OTP. (In production, cache this OTP mapping safely)
          global.registrationOTPs = global.registrationOTPs || {};
          global.registrationOTPs[email] = { otp, expiry: otpExpiry };
 
-         const mailoption = {
-             from: `"P2P Platform" <${process.env.EMAIL}>`,
-             to: email,
-             subject: "Verify your email for registration",
-             html: `
-                <h2>Welcome to Peer-to-Peer (P2P) Lending Platform </h2>
-                <p>Your verification code is:</p>
-                <h1>${otp}</h1>
-                <p>This code will expire in 10 minutes.</p>
-                <p>If you did not request this code, please ignore this email.</p>
-                `
-         };
+         await sendBrevoOTPEmail(email, "Verify your email for registration", otp);
 
-         await transporter.sendMail(mailoption);
-         res.status(200).json({ message: "Verification OTP has been sent to your email." });
-
+         return res.status(200).json({
+            message: "OTP sent"
+        });
      }catch(error) {
-         res.status(500).json({ error: error.message });
+         console.error("Registration OTP send failed:", error.message);
+         return res.status(500).json({ error: error.message });
      }
  });
 

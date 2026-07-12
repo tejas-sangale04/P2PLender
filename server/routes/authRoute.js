@@ -5,8 +5,36 @@ const UserModel = require("../models/Users");
 const jwt = require("jsonwebtoken");
 const jwutils = require("../utils/jwebtokenUtils");
 const {refreshCookieConfig} = require("../utils/cookieConfig")
-// const nodemailer = require('nodemailer');
+const { BrevoClient } = require("@getbrevo/brevo")
+const authMiddleware = require("../middleware/authMiddleWare");
 
+const brevo = new BrevoClient({apiKey: process.env.BREVO_API_KEY})
+const brevoSender = {
+    name: process.env.BREVO_SENDER_NAME,
+    email: process.env.BREVO_SENDER_EMAIL
+};
+
+if(!process.env.BREVO_API_KEY){
+    console.warn('BREVO_API_KEY is not set. Brevo email delivery will fail.');
+}
+if (!process.env.BREVO_SENDER_EMAIL || process.env.BREVO_SENDER_EMAIL === 'no-reply@yourdomain.com') {
+    console.warn('BREVO_SENDER_EMAIL is not set or is using a placeholder. Please use a verified Brevo sender email.');
+}
+
+const sendBrevoOTPEmail = async (toEmail, subject, otp) => {
+    return await brevo.transactionalEmails.sendTransacEmail({
+        sender: brevoSender,
+        to: [{email: toEmail}],
+        subject,
+        htmlContent:`
+                <h2>Welcome to Peer-to-Peer (P2P) Lending Platform </h2>
+                <p>Your verification code is:</p>
+                <h1>${otp}</h1>
+                <p>This code will expire in 10 minutes.</p>
+                <p>If you did not request this code, please ignore this email.</p>
+                `
+    })
+}
 
 route.post("/register", async (req, res) => {
     try {
@@ -47,182 +75,182 @@ route.post("/login", async(req,res)=>{
     }
 })
 
-// const generateOTP = () => {
-//     return Math.floor(100000 + Math.random() * 900000).toString();
-// }
+ const generateOTP = () => {
+     return Math.floor(100000 + Math.random() * 900000).toString();
+ }
+ 
+route.post("/sendOTP", async(req,res)=>{
+     try{
+         const {email} = req.body;
+         const user = await UserModel.findOne({email:email});
+         if(!user){
+             return res.status(406).json({
+                 message: "User does not exists",
+                 status:"Failure",
+             })
+         }
+         let otp = generateOTP();
+         user.resetOtp = otp;
+         user.otpExpiry = Date.now() + 5 * 60 * 1000;
 
-// let transporter = nodemailer.createTransport({
-//     service:"gmail",
-//     auth:{
-//         user:process.env.EMAIL,
-//         pass:process.env.EMAIL_PASSWORD
-//     }
-// })
+         await user.save();
 
-// route.post("/sendOTP", async(req,res)=>{
-//     try{
-//         const {email} = req.body;
-//         const user = await UserModel.findOne({email:email});
-//         if(!user){
-//             return res.status(406).json({
-//                 message: "User does not exists",
-//                 status:"Failure",
-//             })
-//         }
-//         let otp = generateOTP();
-//         user.resetOtp = otp;
-//         user.otpExpiry = Date.now() + 5 * 60 * 1000;
+        const response = await sendBrevoOTPEmail(email, "Verify your email for password reset", otp); 
 
-//         await user.save();
+         res.status(200).json({
+             message:"OTP has been sent to your email."
+         })
+     }catch(error){
+         res.status(500).json({error: error.message})
+     }
+ })
 
-//         const mailoption = {
-//             from:process.env.EMAIL,
-//             to:email,
-//             subject:"OTP for password reset.",
-//             text:`Your OTP for password reset is: ${otp}`
-//         }
+ route.post("/verifyotp", async(req,res)=>{
+     try{
+         const {email,otp} = req.body;
 
-//         await transporter.sendMail(mailoption);
+         const user = await UserModel.findOne({email});
 
-//         res.status(200).json({
-//             message:"OTP has been sent to your email."
-//         })
+         if(!user || user.resetOtp !== otp) {
+             return res.status(400).json({msg: "Invalid OTP"});
+         }
 
-//     }catch(error){
-//         res.status(500).json({error: error.message})
-//     }
-// })
+         if(user.otpExpiry < Date.now()){
+             return res.status(400).json({msg: "OTP Expired"});
+         }
 
-// route.post("/verifyotp", async(req,res)=>{
-//     try{
-//         const {email,otp} = req.body;
+         res.status(200).json({msg: "OTP verified"});
+     }catch(error){
+         res.status(500).json({error: error.message});
+     }
+ })
 
-//         const user = await UserModel.findOne({email});
+ route.post("/changepassword", async(req,res)=>{
+     try{
+     const {email, otp, newPassword, currentPassword, userId} = req.body;
+     let user;
 
-//         if(!user || user.resetOtp !== otp) {
-//             return res.status(400).json({msg: "Invalid OTP"});
-//         }
+     if (currentPassword && userId) {
+             user = await UserModel.findById(userId);
+             if (!user) return res.status(404).json({ msg: "User not found" });
 
-//         if(user.otpExpiry < Date.now()){
-//             return res.status(400).json({msg: "OTP Expired"});
-//         }
-
-//         res.status(200).json({msg: "OTP verified"});
-//     }catch(error){
-//         res.status(500).json({error: error.message});
-//     }
-// })
-
-// route.post("/changepassword", async(req,res)=>{
-//     try{
-//     const {email, otp, newPassword, currentPassword, userId} = req.body;
-//     let user;
-
-//     if (currentPassword && userId) {
-//             user = await UserModel.findById(userId);
-//             if (!user) return res.status(404).json({ msg: "User not found" });
-
-//             // Verify they know their current password
-//             const isMatch = await bcrypt.compare(currentPassword, user.password);
-//             if (!isMatch) return res.status(400).json({ msg: "Incorrect current password." });
-//         }
-//     else if (otp && email) {
-//             user = await UserModel.findOne({ email });
+             // Verify they know their current password
+             const isMatch = await bcrypt.compare(currentPassword, user.password);
+             if (!isMatch) return res.status(400).json({ msg: "Incorrect current password." });
+         }
+     else if (otp && email) {
+             user = await UserModel.findOne({ email });
             
-//             if (!user || user.resetOtp !== otp) {
-//                 return res.status(400).json({ msg: "Invalid OTP" });
-//             }
-//             if (user.otpExpiry < Date.now()) {
-//                 return res.status(400).json({ msg: "OTP Expired" });
-//             }
+             if (!user || user.resetOtp !== otp) {
+                 return res.status(400).json({ msg: "Invalid OTP" });
+             }
+             if (user.otpExpiry < Date.now()) {
+                 return res.status(400).json({ msg: "OTP Expired" });
+             }
             
-//             // Clear OTP fields so they can't be reused
-//             user.resetOtp = null;
-//             user.otpExpiry = null;
-//         }
+             // Clear OTP fields so they can't be reused
+             user.resetOtp = null;
+             user.otpExpiry = null;
+         }
 
-//     else {
-//             return res.status(400).json({ msg: "Invalid request. Missing required fields." });
-//         }
+     else {
+             return res.status(400).json({ msg: "Invalid request. Missing required fields." });
+         }
 
-//     const hashedPassword = await bcrypt.hash(newPassword, 10);
-//     user.password = hashedPassword;
+     const hashedPassword = await bcrypt.hash(newPassword, 10);
+     user.password = hashedPassword;
 
-//     await user.save();  
-//     return res.status(200).json({msg: "Password reset successfully."});
+     await user.save();  
+     return res.status(200).json({msg: "Password reset successfully."});
 
-//     }catch(error){
-//         res.status(500).json({error: error.message});
-//     }
-// })
+     }catch(error){
+         res.status(500).json({error: error.message});
+     }
+})
 
 //for the register part
-// 1. Modified sendOTP to allow sending OTP to NEW emails for registration
-// route.post("/sendRegistrationOTP", async (req, res) => {
-//     try {
-//         const { email } = req.body;
+route.post("/sendRegistrationOTP", async (req, res) => {
+     try {
+         const { email } = req.body;
         
-//         // Check if user already exists
-//         const existingUser = await UserModel.findOne({ email });
-//         if (existingUser) {
-//             return res.status(400).json({ message: "Email is already registered" });
-//         }
+         const existingUser = await UserModel.findOne({ email });
+         if (existingUser) {
+             return res.status(400).json({ message: "Email is already registered" });
+         }
 
-//         let otp = generateOTP();
-//         const otpExpiry = Date.now() + 5 * 60 * 1000; // 5 mins
+         const otp = generateOTP();
+         const otpExpiry = Date.now() + 5 * 60 * 1000; // 5 mins
 
-//         // For simplicity, we send the OTP. (In production, cache this OTP mapping safely)
-//         global.registrationOTPs = global.registrationOTPs || {};
-//         global.registrationOTPs[email] = { otp, expiry: otpExpiry };
+         global.registrationOTPs = global.registrationOTPs || {};
+         global.registrationOTPs[email] = { otp, expiry: otpExpiry };
 
-//         const mailoption = {
-//             from: process.env.EMAIL,
-//             to: email,
-//             subject: "Verify your email for registration",
-//             text: `Your OTP for verification is: ${otp}`
-//         };
+         await sendBrevoOTPEmail(email, "Verify your email for registration", otp);
 
-//         await transporter.sendMail(mailoption);
-//         res.status(200).json({ message: "Verification OTP has been sent to your email." });
+         return res.status(200).json({
+            message: "OTP sent"
+        });
+     }catch(error) {
+         console.error("Registration OTP send failed:", error.message);
+         return res.status(500).json({ error: error.message });
+     }
+ });
 
-//     } catch (error) {
-//         res.status(500).json({ error: error.message });
-//     }
-// });
+route.post("/registerWithOTP", async (req, res) => {
+     try {
+         const { email, password, otp, role } = req.body;
 
-// route.post("/registerWithOTP", async (req, res) => {
-//     try {
-//         const { email, password, otp } = req.body;
+         // Verify OTP from memory/cache storage
+        const cachedData = global.registrationOTPs ? global.registrationOTPs[email] : null;
 
-//         // Verify OTP from memory/cache storage
-//         const cachedData = global.registrationOTPs ? global.registrationOTPs[email] : null;
+         if (!cachedData || cachedData.otp !== otp) {
+             return res.status(400).json({ message: "Invalid OTP" });
+         }
 
-//         if (!cachedData || cachedData.otp !== otp) {
-//             return res.status(400).json({ message: "Invalid OTP" });
-//         }
+         if (cachedData.expiry < Date.now()) {
+             return res.status(400).json({ message: "OTP Expired" });
+         }
 
-//         if (cachedData.expiry < Date.now()) {
-//             return res.status(400).json({ message: "OTP Expired" });
-//         }
+         // OTP is valid! Proceed to create user securely
+         const hashedPassword = await bcrypt.hash(password, 10);
+         const newUser = new UserModel({
+             email,
+             password: hashedPassword,
+             role:"pending"
+         });
 
-//         // OTP is valid! Proceed to create user securely
-//         const hashedPassword = await bcrypt.hash(password, 10);
-//         const newUser = new UserModel({
-//             email,
-//             password: hashedPassword
-//         });
-
-//         await newUser.save();
+         await newUser.save();
         
-//         // Clean up cache
-//         delete global.registrationOTPs[email];
+         // Clean up cache
+         delete global.registrationOTPs[email];
 
-//         return res.status(201).json({ message: "Registration Successful" });
+         const {accessToken, refreshToken} = await jwutils.generateTokens(req, res, newUser);
+         res.cookie("token", refreshToken, refreshCookieConfig);
 
-//     } catch (error) {
-//         res.status(500).json({ error: error.message });
-//     }
-// });
+         return res.status(201).json({ message: "Registration Successful",accessToken: accessToken });
+
+     }catch(error) {
+         res.status(500).json({ error: error.message });
+     }
+});
+
+route.post("/updateRole", authMiddleware, async (req, res) => {
+    try {
+        const { role } = req.body;
+        const targetId = req.user.userId || req.user._id || req.user.id;
+        // Find user by ID from the decoded JWT token
+        const user = await UserModel.findByIdAndUpdate(
+            targetId, 
+            { role: role }, 
+            { new: true }
+        );
+        
+        if (!user) return res.status(404).json({ message: "User not found" });
+        
+        return res.status(200).json({ message: "Role updated successfully" });
+    } catch (error) {
+        return res.status(500).json({ message: error.message });
+    }
+});
 
 // route.post("/update", async(req,res)=>{
 //     const {name,_id, password} = req.body.userData; 

@@ -1,9 +1,12 @@
+import { useContext } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import { AuthContext } from "../utils/AuthContext";
 
 const RoleSelection = () => {
   const navigate = useNavigate();
   const API_URL = import.meta.env.VITE_API_URL;
+  const { userData, setUserData } = useContext(AuthContext);
 
   const handleRoleSelect = async (role) => {
     const token = localStorage.getItem("accessToken");
@@ -14,6 +17,8 @@ const RoleSelection = () => {
           },
           withCredentials: true
       });
+      localStorage.setItem("userRole", role);
+      setUserData({ ...(userData || {}), role });
       navigate("/home");
     } catch (error) {
       console.error("Failed to update role", error);
